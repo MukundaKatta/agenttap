@@ -7,6 +7,7 @@ from agenttap import Tap, Redactor, diff
 
 # ---- httpx MockTransport gives us a deterministic backend without network ----
 
+
 def echo_handler(request: httpx.Request) -> httpx.Response:
     body = request.content.decode("utf-8") if request.content else ""
     try:
@@ -31,7 +32,10 @@ def test_records_request_and_response():
         r = client.post(
             "https://api.example.com/v1/messages",
             json={"model": "claude", "messages": [{"role": "user", "content": "hi"}]},
-            headers={"Authorization": "Bearer sk-ant-actualsecret123456789", "x-api-key": "leaky"},
+            headers={
+                "Authorization": "Bearer sk-ant-actualsecret123456789",
+                "x-api-key": "leaky",
+            },
         )
     assert r.status_code == 200
     assert t.last is not None
@@ -47,7 +51,10 @@ def test_redacts_sensitive_headers():
         client.post(
             "https://api.example.com/x",
             json={},
-            headers={"Authorization": "Bearer sk-ant-secret9876543210xyz", "x-api-key": "abc123"},
+            headers={
+                "Authorization": "Bearer sk-ant-secret9876543210xyz",
+                "x-api-key": "abc123",
+            },
         )
     h = t.last.request_headers
     assert h["authorization"] == "***REDACTED***"
@@ -139,3 +146,67 @@ async def test_async_transport():
         r = await client.post("https://api.example.com/x", json={"k": "v"})
     assert r.status_code == 200
     assert t.last.request_body == {"k": "v"}
+
+
+def test_captures_response_body_and_elapsed():
+    t = Tap()
+    with make_client(t) as client:
+        client.post("https://api.example.com/v1/messages", json={"model": "claude"})
+    last = t.last
+    # The echo handler reflects the request back inside the response body.
+    assert last.response_body["method"] == "POST"
+    assert last.response_body["echoed"] == {"model": "claude"}
+    assert isinstance(last.elapsed_ms, float)
+    assert last.elapsed_ms >= 0
+
+
+def test_pretty_request_dict_body():
+    t = Tap()
+    with make_client(t) as client:
+        client.post("https://api.example.com/v1/messages", json={"model": "claude"})
+    pretty = t.last.pretty_request()
+    assert pretty.startswith("POST https://api.example.com/v1/messages")
+    assert '"model": "claude"' in pretty
+
+
+def test_pretty_request_non_json_body():
+    t = Tap()
+    with make_client(t) as client:
+        client.post("https://api.example.com/x", content=b"raw text payload")
+    assert t.last.request_body == "raw text payload"
+    assert t.last.pretty_request().endswith("raw text payload")
+
+
+def test_custom_placeholder():
+    t = Tap(redactor=Redactor(placeholder="<hidden>"))
+    with make_client(t) as client:
+        client.post(
+            "https://api.example.com/x",
+            json={},
+            headers={"Authorization": "Bearer secret"},
+        )
+    assert t.last.request_headers["authorization"] == "<hidden>"
+
+
+def test_redacts_aws_google_slack_patterns():
+    t = Tap()
+    with make_client(t) as client:
+        client.post(
+            "https://api.example.com/x",
+            json={
+                "aws": "id AKIAIOSFODNN7EXAMPLE here",
+                "google": "key AIzaSyD_1234567890abcdefghijklmnopqrstuvw here",
+                "slack": "tok xoxb-1234567890-abcdefghijkl here",
+            },
+        )
+    body = t.last.request_body
+    assert "AKIA" not in body["aws"]
+    assert "AIza" not in body["google"]
+    assert "xoxb-" not in body["slack"]
+    for v in body.values():
+        assert "***REDACTED***" in v
+
+
+def test_redactor_default_and_strict_equivalent():
+    assert Redactor.default().sensitive_headers == Redactor.strict().sensitive_headers
+    assert Redactor.default().value_patterns == Redactor.strict().value_patterns

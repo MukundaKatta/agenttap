@@ -137,7 +137,9 @@ class Tap:
         self._lock = threading.Lock()
         self._history_size = history_size
 
-    def transport(self, parent: Optional[httpx.HTTPTransport] = None) -> _TappedTransport:
+    def transport(
+        self, parent: Optional[httpx.HTTPTransport] = None
+    ) -> _TappedTransport:
         return _TappedTransport(self, parent or httpx.HTTPTransport())
 
     def async_transport(
@@ -215,7 +217,10 @@ class _TappedAsyncTransport(httpx.AsyncBaseTransport):
 
 
 def _capture(
-    redactor: Redactor, request: httpx.Request, response: httpx.Response, elapsed_ms: float
+    redactor: Redactor,
+    request: httpx.Request,
+    response: httpx.Response,
+    elapsed_ms: float,
 ) -> TappedCall:
     req_body = _decode_body(request.content) if request.content else None
     resp_body = _decode_body(response.content) if response.content else None
